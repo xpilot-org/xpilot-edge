@@ -8,6 +8,13 @@ to `xpilots` / `xpilot-tng-server` and bridges each browser session through
 one ephemeral UDP socket to the local game ports. It is not a public UDP
 relay: the only destination is the co-located game.
 
+The [architecture and rationale](https://www.xpilot.org/modern/) explains how
+this sidecar fits the 2026 stack. Play in the browser at
+[play.xpilot.org](https://play.xpilot.org/), and see the
+[xpilot-web](https://github.com/xpilot-org/xpilot-web) client and
+[xpilot-meta](https://github.com/xpilot-org/xpilot-meta) directory that
+complete it.
+
 ```
 browser  --WebTransport / WSS-->  xpilot-edge :4433  --UDP-->  xpilots :15345 / :15346
                                       (this host)                  (this host)
