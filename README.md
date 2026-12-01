@@ -23,6 +23,13 @@ point at `xpilot-edge` with almost no net-layer change:
 Text (or, on WebTransport, a datagram whose first non-space byte is `{`)
 carries control JSON: `{"op":"hello",...}`, `{"op":"rebind"}`, `{"op":"ping"}`.
 
+The formal protocol specification — endpoints, `serverCertificateHashes`,
+`[u16be port][payload]` framing, control messages, and the client
+fallback order (`WebTransport → direct WSS → legacy gateway`) — is in
+[`docs/TRANSPORT-PROTOCOL.md`](docs/TRANSPORT-PROTOCOL.md). The HTTPS
+meta directory that advertises these transports is documented in the
+[`xpilot-meta` HTTPS API](https://github.com/xpilot-org/xpilot-meta/blob/main/docs/HTTPS-API.md).
+
 ## Endpoints
 
 Default bind: TCP **and** UDP `4433` (chosen so we never collide with Caddy
