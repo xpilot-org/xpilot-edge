@@ -13,6 +13,64 @@ browser  --WebTransport / WSS-->  xpilot-edge :4433  --UDP-->  xpilots :15345 / 
                                       (this host)                  (this host)
 ```
 
+## Quickstart
+
+Run `xpilot-edge` next to any Classic, NG, TNG, or Infinity `xpilots` server
+in under two minutes. Prefer not to use Docker? `cargo build --release` and
+run `./target/release/xpilot-edge` with the same environment variables.
+
+### 1. Run `xpilot-edge` next to `xpilots`
+
+```bash
+git clone https://github.com/xpilot-org/xpilot-edge.git
+cd xpilot-edge
+docker build -t xpilot-edge .
+
+mkdir -p ./certs
+sudo chown 10001:10001 ./certs   # container runs as uid 10001
+docker run -d --name xpilot-edge --restart unless-stopped \
+  --network host \
+  -v "$(pwd)/certs:/certs" \
+  -e GAME_HOST=<YOUR_HOST> \
+  -e GAME_ADDR=127.0.0.1 \
+  -e GAME_PORTS=15345,15346-15360 \
+  -e PORT=4433 \
+  -e CERT_DIR=/certs \
+  xpilot-edge
+```
+
+Replace `<YOUR_HOST>` with your public IP or DNS name. `--network host` (Linux)
+lets the sidecar reach `xpilots` on loopback. If `xpilots` binds a LAN IP
+instead of `127.0.0.1`, set `GAME_ADDR` to that IP. If you use
+`-clientPortStart` / `-clientPortEnd`, set `GAME_PORTS` to the same range
+(contact port plus the per-player ports).
+
+### 2. Open port `4433` (UDP and TCP)
+
+Forward **`4433/udp`** (WebTransport / QUIC) and **`4433/tcp`** (`/info` +
+WebSocket fallback) on your firewall and router to the game host.
+
+### 3. Connect from [play.xpilot.org](https://play.xpilot.org/)
+
+**Self-hosted / IP-only** (no domain or Let's Encrypt needed):
+
+```bash
+curl -sk https://127.0.0.1:4433/info | grep certHashSha256
+```
+
+Then open this URL in Chrome or Edge:
+
+```
+https://play.xpilot.org/join?host=<YOUR_HOST>&port=15345&direct=1&edge=<YOUR_HOST>:4433&hash=<certHashSha256>
+```
+
+**With a domain + Let's Encrypt:** point `TLS_CERT_PEM` / `TLS_KEY_PEM` at
+your certificate pair, then paste `<YOUR_DOMAIN>:15345` into **Direct
+connect** on [play.xpilot.org](https://play.xpilot.org/). The lobby
+auto-discovers `https://<YOUR_DOMAIN>:4433/info` and does not need `&hash=`.
+
+## Protocol
+
 Framing is the same as `xpilot-web`'s gateway, so the Phase 2 client can
 point at `xpilot-edge` with almost no net-layer change:
 
