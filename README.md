@@ -78,7 +78,7 @@ auto-discovers `https://<YOUR_DOMAIN>:4433/info` and does not need `&hash=`.
 
 ## Protocol
 
-Framing is the same as `xpilot-web`'s gateway, so the Phase 2 client can
+Framing is the same as `xpilot-web`'s gateway, so the browser client can
 point at `xpilot-edge` with almost no net-layer change:
 
 ```
@@ -110,10 +110,10 @@ orange-cloud `game1` / `meta`.
 
 `/info` is served with the sidecar's TLS certificate. Until an operator
 PEM (Let's Encrypt) is installed, that certificate is the 14-day
-self-signed one, so browsers cannot fetch `/info` directly. Phase 2
-should fetch `/info` from a trusted origin (for example a small
-`play.xpilot.org` server-side proxy) and then open WebTransport with
-`serverCertificateHashes`.
+self-signed one, so browsers cannot fetch `/info` directly. `xpilot-web`
+reads `certHashSha256` from the HTTPS meta directory or from `&hash=` in
+the `/join` URL, and only probes `/info` itself when the certificate is
+publicly trusted.
 
 ### `/info` shape
 
@@ -235,18 +235,19 @@ ssh beocloud 'mkdir -p /var/lib/xpilot-edge /opt/xpilot/edge && cd /opt/xpilot/e
 Open UDP/TCP `4433` in both UFW and the DigitalOcean cloud firewall
 before clients will reach the sidecar. Leave `game1.xpilot.org` DNS-only.
 
-## Phase 2: what `xpilot-web` needs
+## How `xpilot-web` connects
 
-1. For a server that advertises an `xpilot-edge` endpoint (initially
-   `game1.xpilot.org:4433`), fetch `/info` via a trusted HTTPS origin
-   (not the self-signed port itself) and read `certHashSha256`.
-2. Prefer `new WebTransport(info.webtransport + "?port=" + contactPort, { serverCertificateHashes: [...] })`.
-3. Fall back to `wss://…/udp?port=…` once an operator certificate is
-   installed (`tls: "operator-pem"` in `/info`), or keep using the
-   existing `play.xpilot.org` gateway for servers with no sidecar.
-4. Keep the existing `[u16be port][payload]` framing and `hello` /
-   `rebind` / `ping` JSON. On the WebTransport path, treat a datagram
-   that starts with `{` as control JSON.
+1. For a meta-listed server, use the `webtransport` URL and `certHashSha256`
+   advertised in the HTTPS meta directory. For a direct or unlisted server,
+   take the hash from `&hash=` in the `/join` URL, or GET `/info` when the
+   certificate is publicly trusted.
+2. Prefer `new WebTransport(url + "?port=" + contactPort, { serverCertificateHashes: [...] })`.
+3. Fall back to `wss://…/udp?port=…` when the edge has an operator
+   certificate (`tls: "operator-pem"` in `/info`). The `play.xpilot.org`
+   UDP gateway is used only for meta-listed servers with no sidecar.
+4. Framing is `[u16be port][payload]`, with `hello` / `rebind` / `ping`
+   JSON. On the WebTransport path, a datagram that starts with `{` is
+   control JSON.
 
 ## Safety
 
