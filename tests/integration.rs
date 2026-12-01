@@ -2,8 +2,8 @@
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::DigitallySignedStruct;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -29,8 +29,15 @@ async fn dummy_game() -> (u16, tokio::task::JoinHandle<()>) {
     let h = tokio::spawn(async move {
         let mut buf = vec![0u8; 65536];
         loop {
-            let Ok((n, src)) = sock.recv_from(&mut buf).await else { break };
+            let Ok((n, src)) = sock.recv_from(&mut buf).await else {
+                break;
+            };
             if n == 0 {
+                continue;
+            }
+            // A compact probe that asks for a >1400-byte reply (uni-stream fallback).
+            if n == 10 && &buf[..n] == b"big-please" {
+                let _ = sock.send_to(&[0x5a; 1800], src).await;
                 continue;
             }
             // CONTACT_pack ends with 0x31 and starts with version||0xf4ed.
@@ -106,9 +113,7 @@ async fn https_get(addr: SocketAddr, path: &str) -> (u16, String, Vec<(String, S
     let stream = TcpStream::connect(addr).await.unwrap();
     let name = ServerName::try_from("localhost").unwrap();
     let mut tls = tls_connector().connect(name, stream).await.unwrap();
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
-    );
+    let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     tls.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
     tls.read_to_end(&mut buf).await.unwrap();
@@ -131,10 +136,7 @@ async fn https_get(addr: SocketAddr, path: &str) -> (u16, String, Vec<(String, S
 
 async fn start_edge(game_port: u16) -> xpilot_edge::Running {
     install_crypto();
-    let mut cfg = Config::test(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        PortSet::new([game_port]),
-    );
+    let mut cfg = Config::test(IpAddr::V4(Ipv4Addr::LOCALHOST), PortSet::new([game_port]));
     cfg.allowed_origins = vec!["*".into()];
     let shutdown = CancellationToken::new();
     spawn(cfg, shutdown).await.expect("spawn edge")
@@ -256,12 +258,16 @@ async fn websocket_udp_bridge_contact_and_echo() {
     // Malformed input must not kill the session.
     ws.send(Message::Binary(vec![].into())).await.unwrap();
     ws.send(Message::Binary(vec![0x00].into())).await.unwrap();
-    ws.send(Message::Binary(vec![0x00, 0x00, 1].into())).await.unwrap();
-    ws.send(Message::Text("{not-json".into())).await.unwrap();
-    // A subsequent echo still works.
-    ws.send(Message::Binary(frame::prepend(game_port, b"still-here").into()))
+    ws.send(Message::Binary(vec![0x00, 0x00, 1].into()))
         .await
         .unwrap();
+    ws.send(Message::Text("{not-json".into())).await.unwrap();
+    // A subsequent echo still works.
+    ws.send(Message::Binary(
+        frame::prepend(game_port, b"still-here").into(),
+    ))
+    .await
+    .unwrap();
     let reply = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             match ws.next().await.unwrap().unwrap() {
@@ -342,6 +348,103 @@ async fn webtransport_datagram_bridge() {
     let (port, data) = frame::split(&reply, 2048).unwrap();
     assert_eq!(port, game_port);
     assert_eq!(data, payload);
+
+    conn.close(0u32.into(), b"done");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _ = edge.stop().await;
+    dummy.abort();
+}
+
+/// Receive the next packet from either a datagram or a finished unidirectional stream.
+async fn recv_wt_packet(conn: &wtransport::Connection) -> (Vec<u8>, &'static str) {
+    tokio::select! {
+        d = conn.receive_datagram() => {
+            let d = d.expect("wt datagram");
+            ((&d[..]).to_vec(), "datagram")
+        }
+        s = conn.accept_uni() => {
+            let mut stream = s.expect("wt uni");
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf).await {
+                    Ok(Some(n)) => out.extend_from_slice(&buf[..n]),
+                    Ok(None) => break,
+                    Err(e) => panic!("uni read: {e}"),
+                }
+            }
+            (out, "uni")
+        }
+    }
+}
+
+#[tokio::test]
+async fn webtransport_oversized_falls_back_to_uni_stream() {
+    let (game_port, dummy) = dummy_game().await;
+    let edge = start_edge(game_port).await;
+    let hash = edge.cert_der_sha256();
+
+    use wtransport::tls::Sha256Digest;
+    use wtransport::{ClientConfig, Endpoint};
+
+    let digest = Sha256Digest::from(hash);
+    let config = ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes(vec![digest])
+        .build();
+    let client = Endpoint::client(config).expect("wt client");
+    let url = format!("https://127.0.0.1:{}/udp?port={game_port}", edge.port());
+    let conn = tokio::time::timeout(Duration::from_secs(5), client.connect(url))
+        .await
+        .expect("wt connect timeout")
+        .expect("wt connect");
+
+    // hello arrives as a JSON datagram
+    let hello = tokio::time::timeout(Duration::from_secs(3), conn.receive_datagram())
+        .await
+        .expect("wt hello timeout")
+        .expect("wt hello");
+    assert!(frame::is_json_control(&hello), "hello={hello:?}");
+
+    let max_dgram = conn.max_datagram_size();
+    // The game replies with an 1800-byte payload (1802 on the wire), which is
+    // well over typical QUIC max datagram size (~1150–1200) but under
+    // MAX_DGRAM (2048). The sidecar must use a uni-stream fallback rather
+    // than closing the session (the previous `break` on TooLarge).
+    let framed_len = 2 + 1800;
+    assert!(
+        max_dgram.map(|m| framed_len > m).unwrap_or(true),
+        "test payload must exceed max_datagram_size ({max_dgram:?})"
+    );
+    conn.send_datagram(frame::prepend(game_port, b"big-please"))
+        .expect("send big-please");
+
+    let (reply, via) = tokio::time::timeout(Duration::from_secs(3), recv_wt_packet(&conn))
+        .await
+        .expect("oversized echo timeout");
+    let (port, data) = frame::split(&reply, 2048).expect("framed oversized reply");
+    assert_eq!(port, game_port);
+    assert_eq!(data.len(), 1800);
+    assert!(
+        data.iter().all(|&b| b == 0x5a),
+        "payload should be 0x5a fill"
+    );
+    assert_eq!(
+        via, "uni",
+        "oversized echo must arrive on a unidirectional stream, not a datagram (max={max_dgram:?})"
+    );
+
+    // Session must stay alive: a subsequent small echo still works on datagrams.
+    let small = b"still-here";
+    conn.send_datagram(frame::prepend(game_port, small))
+        .expect("send small");
+    let (reply, via) = tokio::time::timeout(Duration::from_secs(3), recv_wt_packet(&conn))
+        .await
+        .expect("small echo timeout");
+    let (port, data) = frame::split(&reply, 2048).unwrap();
+    assert_eq!(port, game_port);
+    assert_eq!(data, small);
+    assert_eq!(via, "datagram", "small echo should still use a datagram");
 
     conn.close(0u32.into(), b"done");
     tokio::time::sleep(Duration::from_millis(200)).await;

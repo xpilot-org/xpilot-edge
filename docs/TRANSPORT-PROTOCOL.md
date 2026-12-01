@@ -152,8 +152,9 @@ order below.
 
 ## Wire framing
 
-The same layout is used for WebTransport datagrams and binary
-WebSocket frames, matching `xpilot-web`'s existing gateway:
+The same layout is used for WebTransport datagrams, WebTransport
+unidirectional streams, and binary WebSocket frames, matching
+`xpilot-web`'s existing gateway:
 
 ```
 [u16 destination-or-source port, big-endian][UDP payload]
@@ -181,6 +182,26 @@ tear down the session):
 There is no additional encapsulation of the XPilot game packet. A
 classic `CONTACT_pack`, `ENTER_GAME_pack`, or gameplay datagram is
 the payload, unchanged.
+
+### Oversized WebTransport packets
+
+QUIC datagrams are capped at the connection's `max_datagram_size`
+(typically ~1150–1200 bytes, including the 2-byte port prefix). A busy
+XPilot frame can exceed that. When a downstream packet — or a rare
+oversized JSON control message — does not fit in a datagram
+(`send_datagram` returns `TooLarge`, or the buffer is already larger
+than `max_datagram_size`), the sidecar sends the **exact same bytes**
+(`[u16be port][payload]`, or the JSON control object) on a new
+WebTransport unidirectional stream and finishes the stream. The
+session stays open; smaller packets continue to use datagrams. There
+is no extra header on the stream: one stream carries exactly one
+packet.
+
+Clients must read `incomingUnidirectionalStreams` concurrently with
+`datagrams.readable` and feed each finished stream into the same frame
+handler. A previous sidecar build closed the session on any
+`send_datagram` error, which dropped players mid-game the first time a
+frame did not fit.
 
 ## JSON control messages
 

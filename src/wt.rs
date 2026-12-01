@@ -12,7 +12,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 use wtransport::endpoint::IncomingSession;
-use wtransport::{Endpoint, ServerConfig};
+use wtransport::error::{ConnectionError, SendDatagramError};
+use wtransport::{Connection, Endpoint, ServerConfig};
 
 pub async fn serve(
     bind: SocketAddr,
@@ -103,13 +104,18 @@ async fn handle_incoming(
     let idle = cfg.idle;
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let reason;
 
     loop {
         tokio::select! {
-            _ = shutdown.cancelled() => break,
+            _ = shutdown.cancelled() => {
+                reason = "shutdown".into();
+                break;
+            }
             _ = ticker.tick() => {
                 if sess.idle_for(idle) {
                     connection.close(4408u32.into(), b"idle");
+                    reason = "idle".into();
                     break;
                 }
             }
@@ -124,7 +130,7 @@ async fn handle_incoming(
                         }
                     }
                     Err(e) => {
-                        debug!(id = %sess.id, "wt datagram: {e}");
+                        reason = wt_recv_reason(&e);
                         break;
                     }
                 }
@@ -132,29 +138,94 @@ async fn handle_incoming(
             out = sess.out_rx.recv() => {
                 match out {
                     Some(Out::Binary(b)) => {
-                        if let Err(e) = connection.send_datagram(b) {
-                            debug!(id = %sess.id, "wt send: {e}");
+                        if let Err(e) = send_wt_packet(&connection, &sess, b) {
+                            reason = e;
                             break;
                         }
                     }
                     Some(Out::Text(t)) => {
                         // Control messages are also datagrams on this path
                         // (there is no WS text opcode). The Phase 2 client
-                        // treats a leading `{` as JSON.
-                        if let Err(e) = connection.send_datagram(t.into_bytes()) {
-                            debug!(id = %sess.id, "wt send text: {e}");
+                        // treats a leading `{` as JSON. Oversized controls
+                        // (very unlikely) use the same uni-stream fallback.
+                        if let Err(e) = send_wt_packet(&connection, &sess, t.into_bytes()) {
+                            reason = e;
                             break;
                         }
                     }
-                    None => break,
+                    None => {
+                        reason = "shutdown".into();
+                        break;
+                    }
                 }
             }
         }
     }
     cancel.cancel();
-    sess.close_stats();
+    sess.close_stats(&reason);
     let _ = recv.await;
     Ok(())
+}
+
+fn wt_recv_reason(e: &ConnectionError) -> String {
+    match e {
+        ConnectionError::ApplicationClosed(_) | ConnectionError::LocallyClosed => {
+            "client_closed".into()
+        }
+        ConnectionError::TimedOut => "idle".into(),
+        other => format!("wt_recv_err={other}"),
+    }
+}
+
+/// True when `len` cannot be sent as a QUIC datagram on this connection.
+fn datagram_too_large(connection: &Connection, len: usize) -> bool {
+    match connection.max_datagram_size() {
+        Some(max) => len > max,
+        None => true,
+    }
+}
+
+/// Send a packet as a datagram, or on a unidirectional stream if it will not
+/// fit. Fatal send errors (anything other than `TooLarge`) close the session;
+/// a `TooLarge` packet never does.
+fn send_wt_packet(connection: &Connection, sess: &Session, bytes: Vec<u8>) -> Result<(), String> {
+    if !datagram_too_large(connection, bytes.len()) {
+        match connection.send_datagram(&bytes) {
+            Ok(()) => return Ok(()),
+            Err(SendDatagramError::TooLarge) => {}
+            Err(e) => return Err(format!("wt_send_err={e}")),
+        }
+    }
+    let n = sess.note_uni_fallback();
+    debug!(
+        id = %sess.id,
+        len = bytes.len(),
+        max = ?connection.max_datagram_size(),
+        uni_fallback = n,
+        "wt uni_fallback"
+    );
+    tokio::spawn(send_uni_packet(connection.clone(), bytes));
+    Ok(())
+}
+
+/// One stream carries exactly one `[u16be port][payload]` or JSON control
+/// packet; the stream is finished after the bytes are written.
+async fn send_uni_packet(connection: Connection, bytes: Vec<u8>) {
+    const MAX: usize = 65_538;
+    if bytes.len() > MAX {
+        debug!(len = bytes.len(), "wt uni skip oversized");
+        return;
+    }
+    let result = async {
+        let mut stream = connection.open_uni().await?.await?;
+        stream.write_all(&bytes).await?;
+        stream.finish().await?;
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        debug!("wt uni send: {e:#}");
+    }
 }
 
 fn split_path(path: &str) -> (&str, &str) {

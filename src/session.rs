@@ -121,6 +121,7 @@ pub struct Session {
     dropped: Arc<Mutex<u64>>,
     up: Arc<Mutex<u64>>,
     down: Arc<Mutex<u64>>,
+    uni_fallback: Arc<Mutex<u64>>,
     _permit: Permit,
 }
 
@@ -168,12 +169,16 @@ impl Session {
             dropped: Arc::new(Mutex::new(0)),
             up: Arc::new(Mutex::new(0)),
             down: Arc::new(Mutex::new(0)),
+            uni_fallback: Arc::new(Mutex::new(0)),
             _permit: permit,
         })
     }
 
     /// Game → client. Stops when `out_tx` is closed or the token is cancelled.
-    pub fn spawn_recv(&self, cancel: tokio_util::sync::CancellationToken) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_recv(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
         let udp = self.udp.clone();
         let tx = self.out_tx.clone();
         let contact = self.contact_port;
@@ -303,6 +308,11 @@ impl Session {
         debug!(id = %self.id, "rebind (allowlist reset, same udp socket)");
     }
 
+    /// True when no client or game traffic (including JSON `ping`) has been
+    /// seen for longer than `limit`. The timer is touched on both upstream
+    /// (`handle_client_binary` / `handle_client_text`) and downstream
+    /// (`spawn_recv`) paths, so it does not fire during active play. A
+    /// poisoned lock is treated as "not idle" so we never falsely close.
     pub fn idle_for(&self, limit: Duration) -> bool {
         self.last
             .lock()
@@ -310,11 +320,23 @@ impl Session {
             .unwrap_or(false)
     }
 
-    pub fn close_stats(&self) {
+    /// Count a packet sent on a WebTransport unidirectional stream because
+    /// it would not fit in a QUIC datagram. Returns the new total.
+    pub fn note_uni_fallback(&self) -> u64 {
+        if let Ok(mut g) = self.uni_fallback.lock() {
+            *g = g.saturating_add(1);
+            *g
+        } else {
+            0
+        }
+    }
+
+    pub fn close_stats(&self, reason: &str) {
         let up = self.up.lock().map(|g| *g).unwrap_or(0);
         let down = self.down.lock().map(|g| *g).unwrap_or(0);
         let dropped = self.dropped.lock().map(|g| *g).unwrap_or(0);
-        info!(id = %self.id, up, down, dropped, "session close");
+        let uni_fallback = self.uni_fallback.lock().map(|g| *g).unwrap_or(0);
+        info!(id = %self.id, reason, up, down, dropped, uni_fallback, "session close");
     }
 }
 
@@ -365,4 +387,3 @@ fn random_id() -> String {
     // 6 hex chars plus a little entropy from the address of t.
     format!("{:05x}{:x}", (t as u32) & 0xfffff, ((t >> 20) as u8) & 0xf)
 }
-

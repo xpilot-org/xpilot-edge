@@ -159,10 +159,7 @@ fn cert_fingerprint(c: &EdgeCert) -> (bool, [u8; 32], u64) {
 #[derive(Clone, Copy)]
 struct Peer(SocketAddr);
 
-async fn cors(
-    req: Request<Body>,
-    next: axum::middleware::Next,
-) -> Response {
+async fn cors(req: Request<Body>, next: axum::middleware::Next) -> Response {
     let origin = req
         .headers()
         .get(header::ORIGIN)
@@ -170,7 +167,10 @@ async fn cors(
         .map(|s| s.to_string());
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, OPTIONS"),
@@ -179,7 +179,10 @@ async fn cors(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static("Content-Type, Authorization"),
     );
-    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("86400"),
+    );
     // Vary on Origin so caches don't mix CORS answers (even though we use *).
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     let _ = origin;
@@ -322,6 +325,7 @@ async fn run_ws(mut socket: WebSocket, peer: SocketAddr, contact: u16, st: AppSt
     let idle = st.cfg.idle;
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let reason;
 
     loop {
         tokio::select! {
@@ -331,6 +335,7 @@ async fn run_ws(mut socket: WebSocket, peer: SocketAddr, contact: u16, st: AppSt
                         code: 4408,
                         reason: "Disconnected after being idle.".into(),
                     }))).await;
+                    reason = "idle".into();
                     break;
                 }
             }
@@ -345,9 +350,13 @@ async fn run_ws(mut socket: WebSocket, peer: SocketAddr, contact: u16, st: AppSt
                     Some(Ok(Message::Ping(p))) => {
                         let _ = socket.send(Message::Pong(p)).await;
                     }
-                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => {
+                        reason = "client_closed".into();
+                        break;
+                    }
                     Some(Err(e)) => {
-                        debug!(id = %sess.id, "ws recv: {e}");
+                        reason = format!("ws_recv_err={e}");
                         break;
                     }
                 }
@@ -356,21 +365,26 @@ async fn run_ws(mut socket: WebSocket, peer: SocketAddr, contact: u16, st: AppSt
                 match out {
                     Some(Out::Binary(b)) => {
                         if socket.send(Message::Binary(b.into())).await.is_err() {
+                            reason = "ws_send_err".into();
                             break;
                         }
                     }
                     Some(Out::Text(t)) => {
                         if socket.send(Message::Text(t.into())).await.is_err() {
+                            reason = "ws_send_err".into();
                             break;
                         }
                     }
-                    None => break,
+                    None => {
+                        reason = "shutdown".into();
+                        break;
+                    }
                 }
             }
         }
     }
     cancel.cancel();
-    sess.close_stats();
+    sess.close_stats(&reason);
     let _ = recv.await;
 }
 
