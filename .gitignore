@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.idea/
+.vscode/
+# generated certs (never commit private keys)
+/certs/
+*.pem
+__pycache__/
+*.pyc

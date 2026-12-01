@@ -1,0 +1,35 @@
+# xpilot-edge on game1.xpilot.org. Own compose project — do not add this
+# to /opt/xpilot/docker-compose.yml (xpilotm) or the play/webapp stacks.
+#
+#   scp deploy/compose.yaml beocloud:/opt/xpilot/edge/compose.yaml
+#   ssh beocloud 'mkdir -p /var/lib/xpilot-edge /opt/xpilot/edge && cd /opt/xpilot/edge && docker compose up -d'
+#
+# Host networking so we can reach xpilots / xpilots-tng, which bind the
+# NIC address 157.230.15.236 (not 127.0.0.1) and use network_mode: host.
+# This container does not publish 80/443 and does not join the Caddy /
+# play / webapp networks.
+
+name: xpilot-edge
+
+services:
+  edge:
+    image: xpilot-edge:latest
+    container_name: xpilot-edge
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      BIND: "0.0.0.0"
+      PORT: "4433"
+      GAME_HOST: game1.xpilot.org
+      GAME_ADDR: "157.230.15.236"
+      UDP_BIND: "157.230.15.236"
+      GAME_PORTS: "15345,15346,15400-15415"
+      ALLOWED_ORIGINS: "https://play.xpilot.org,https://www.xpilot.org,http://localhost,http://127.0.0.1"
+      CERT_DIR: /var/lib/xpilot-edge
+      RUST_LOG: info
+    volumes:
+      - /var/lib/xpilot-edge:/var/lib/xpilot-edge
+    stop_grace_period: 8s
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }

@@ -1,0 +1,4 @@
+[toolchain]
+# wtransport 0.7 needs rustc 1.88+.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
