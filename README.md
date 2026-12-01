@@ -1,3 +1,10 @@
+> **This repo has moved.** `xpilot-edge` now lives in
+> [`xpilot-org/xpilot-web`](https://github.com/xpilot-org/xpilot-web) under
+> [`sidecar/`](https://github.com/xpilot-org/xpilot-web/tree/main/sidecar)
+> (history preserved), with its protocol spec in
+> [`protocols/TRANSPORT-PROTOCOL.md`](https://github.com/xpilot-org/xpilot-web/blob/main/protocols/TRANSPORT-PROTOCOL.md).
+> This copy is archived and read-only.
+
 # xpilot-edge
 
 Co-located **WebTransport** (HTTP/3 QUIC datagrams) + **WebSocket** sidecar

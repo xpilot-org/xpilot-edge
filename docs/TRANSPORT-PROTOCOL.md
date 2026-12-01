@@ -1,3 +1,6 @@
+> **Moved:** the canonical copy is
+> [`xpilot-web/protocols/TRANSPORT-PROTOCOL.md`](https://github.com/xpilot-org/xpilot-web/blob/main/protocols/TRANSPORT-PROTOCOL.md).
+
 # XPilot WebTransport and WebSocket transport
 
 This is the public protocol spoken by
